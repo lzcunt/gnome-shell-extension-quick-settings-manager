@@ -159,10 +159,10 @@ export class SystemRowController {
         });
         item._qsmId = 'AirplaneModeItem';
         this._rfkillManager = Rfkill.getRfkillManager();
-        item.connect('clicked', () => {
+        item.connectObject('clicked', () => {
             if (this._rfkillManager)
                 this._rfkillManager.airplane_mode = !this._rfkillManager.airplane_mode;
-        });
+        }, this);
 
         this._container.add_child(item);
         this._airplaneModeItem = item;
@@ -341,6 +341,7 @@ export class SystemRowController {
     destroy() {
         this._settings?.disconnectObject(this);
         this._rfkillManager?.disconnectObject(this);
+        this._airplaneModeItem?.disconnectObject(this);
 
         const powerToggle = this._items.get('PowerToggle');
         powerToggle?._proxy?.disconnectObject(this);

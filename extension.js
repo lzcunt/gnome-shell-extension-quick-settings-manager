@@ -148,12 +148,12 @@ export default class QuickSettingsManagerExtension extends Extension {
         box.add_child(this._expandIcon);
         this._expandBtn.set_child(box);
 
-        this._expandBtn.connect('clicked', () => {
+        this._expandBtn.connectObject('clicked', () => {
             const prevHeight = this._menu?.box?.get_height();
             this._expanded = !this._expanded;
             this._applySettings();
             this._animateMenuResize(prevHeight);
-        });
+        }, this);
 
         this._grid.add_child(this._expandBtn);
         // QuickSettingsLayout clamps column-span to the active column count.
@@ -521,6 +521,9 @@ export default class QuickSettingsManagerExtension extends Extension {
         this._systemRowController?.destroy();
         this._systemRowController = null;
 
+        this._expandBtn?.disconnectObject(this);
+        this._expandLabel?.destroy();
+        this._expandIcon?.destroy();
         this._expandBtn?.destroy();
         this._expandBtn = null;
         this._expandLabel = null;
