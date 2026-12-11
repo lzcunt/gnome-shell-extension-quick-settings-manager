@@ -1,96 +1,63 @@
 // SPDX-License-Identifier: MIT
-import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {QuickSettingsItem, QuickSlider} from 'resource:///org/gnome/shell/ui/quickSettings.js';
-import * as UserWidget from 'resource:///org/gnome/shell/ui/userWidget.js';
-import * as Rfkill from 'resource:///org/gnome/shell/ui/status/rfkill.js';
-import AccountsService from 'gi://AccountsService';
 import Clutter from 'gi://Clutter';
-import GObject from 'gi://GObject';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
-import UPower from 'gi://UPowerGlib';
+import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {QuickSettingsItem, QuickSlider} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
-const KEY_ORDER = 'element-order';
-const KEY_HIDDEN = 'hidden-elements';
-const KEY_AVAILABLE = 'available-elements';
-const KEY_DISABLED = 'disabled-elements';
-const KEY_TYPES = 'element-types';
-const KEY_AVATAR_SIZE = 'user-widget-avatar-size';
-const KEY_TEXT_SIZE = 'user-widget-text-size';
-const KEY_USER_WIDGET_ENABLED = 'user-widget-enabled';
-const KEY_SYSTEM_ITEMS_ORDER = 'system-items-order';
-const KEY_HIDDEN_SYSTEM_ITEMS = 'hidden-system-items';
-const KEY_BATTERY_SHOW_PERCENTAGE = 'battery-show-percentage';
-const KEY_BATTERY_SHOW_LOGO = 'battery-show-logo';
-const KEY_BATTERY_HIDE_ABOVE_ENABLED = 'battery-hide-above-enabled';
-const KEY_BATTERY_HIDE_ABOVE_THRESHOLD = 'battery-hide-above-threshold';
-const KEY_BATTERY_HIDE_PLUGGED_ENABLED = 'battery-hide-plugged-enabled';
-const KEY_BATTERY_HIDE_PLUGGED_THRESHOLD = 'battery-hide-plugged-threshold';
+import {
+    KEY_AVAILABLE,
+    KEY_DISABLED,
+    KEY_HIDDEN,
+    KEY_ORDER,
+    KEY_TYPES,
+    KEY_USER_WIDGET_ENABLED,
+    KIND_OTHER,
+    KIND_SLIDER,
+    KIND_TILE,
+} from './constants.js';
+import {SystemRowController} from './shell/systemRow.js';
+import {UserWidgetController} from './shell/userWidget.js';
 
-const SYSTEM_ROW_IDS = [
-    'PowerToggle',
-    'ScreenshotItem',
-    'SettingsItem',
-    'AirplaneModeItem',
-    'LockItem',
-    'ShutdownItem',
-];
-
-const KIND_TILE = 'tile';
-const KIND_SLIDER = 'slider';
-const KIND_OTHER = 'other';
-
-const isSystemSpacerId = id => /^FlexibleSpacer#\d+$/.test(id);
+const MAX_INIT_RETRIES = 50;
 
 export default class QuickSettingsManagerExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
-        this._signals = [];
         this._menu = null;
         this._grid = null;
         this._expandBtn = null;
         this._expandLabel = null;
         this._expandIcon = null;
-        this._userWidget = null;
+        this._userWidgetController = null;
+        this._systemRowController = null;
         this._initTimeoutId = 0;
-        this._userWidgetRetryId = 0;
+        this._initRetries = 0;
         this._resizeLaterId = 0;
-
-        this._systemMenu = null;
-        this._systemMenuOriginalConstraint = null;
-        this._systemMenuHeightBinding = null;
-        this._systemRow = null;
-        this._systemRowContainer = null;
-        this._systemRowOriginalChildren = null;
-        this._systemRowItems = new Map();
-        this._systemRowSpacers = new Map();
-        this._systemRowNativeVisibility = new Map();
-        this._airplaneModeItem = null;
-        this._rfkillManager = null;
-        this._applyingSystemRow = false;
-        this._batteryOriginalState = null;
 
         this._originalOrder = null;
         this._stockIdOf = null;
         this._itemIds = new WeakMap();
+        this._visibilityWatched = new WeakSet();
         this._hiddenByUs = new Set();
-        this._visibilityWatched = new Set();
         this._applying = false;
         this._expanded = false;
 
         this._initQuickSettings();
     }
 
-    _connect(obj, signal, callback) {
-        const id = obj.connect(signal, callback);
-        this._signals.push({obj, id});
-    }
-
     _initQuickSettings() {
         const menu = Main.panel.statusArea.quickSettings?.menu;
         if (!menu?._grid) {
+            if (this._initRetries >= MAX_INIT_RETRIES)
+                return;
+            this._initRetries++;
+            if (this._initTimeoutId) {
+                GLib.Source.remove(this._initTimeoutId);
+                this._initTimeoutId = 0;
+            }
             this._initTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
                 this._initTimeoutId = 0;
                 this._initQuickSettings();
@@ -104,8 +71,12 @@ export default class QuickSettingsManagerExtension extends Extension {
         this._originalOrder = this._grid.get_children();
 
         // Create UserWidget before snapshotting stock children so it is always
-        // published to available-elements and stays reorderable while hidden.
-        this._createUserWidget();
+        // published to available-elements and remains reorderable while hidden.
+        this._userWidgetController = new UserWidgetController(
+            this._grid, this._settings, () => {
+                if (!this._applying && this._expandBtn)
+                    this._applySettings();
+            });
         this._sanitizeUserWidgetSettings();
 
         const stockItems = this._grid.get_children();
@@ -115,34 +86,22 @@ export default class QuickSettingsManagerExtension extends Extension {
 
         this._createExpandButton();
 
-        this._connect(this._menu, 'open-state-changed', (_m, open) => {
+        this._menu.connectObject('open-state-changed', (_m, open) => {
             if (open)
                 this._applySettings();
-        });
-        this._connect(this._grid, 'child-added', () => this._applySettings());
-        this._connect(this._grid, 'child-removed', () => this._applySettings());
+        }, this);
+        this._grid.connectObject(
+            'child-added', (_grid, actor) => {
+                if (actor !== this._userWidgetController?.widget)
+                    this._applySettings();
+            },
+            'child-removed', () => this._applySettings(),
+            this);
 
         for (const key of [KEY_ORDER, KEY_HIDDEN, KEY_DISABLED, KEY_USER_WIDGET_ENABLED])
-            this._connect(this._settings, `changed::${key}`, () => this._applySettings());
+            this._settings.connectObject(`changed::${key}`, () => this._applySettings(), this);
 
-        for (const key of [
-            KEY_SYSTEM_ITEMS_ORDER,
-            KEY_HIDDEN_SYSTEM_ITEMS,
-            KEY_BATTERY_SHOW_PERCENTAGE,
-            KEY_BATTERY_SHOW_LOGO,
-            KEY_BATTERY_HIDE_ABOVE_ENABLED,
-            KEY_BATTERY_HIDE_ABOVE_THRESHOLD,
-            KEY_BATTERY_HIDE_PLUGGED_ENABLED,
-            KEY_BATTERY_HIDE_PLUGGED_THRESHOLD,
-        ])
-            this._connect(this._settings, `changed::${key}`, () => this._applySystemRowSettings());
-
-        for (const key of [KEY_AVATAR_SIZE, KEY_TEXT_SIZE])
-            this._connect(this._settings, `changed::${key}`, () => this._applyUserWidgetStyle());
-
-        this._fixSystemMenuPosition();
-        this._initSystemRowItems();
-        this._applyUserWidgetStyle();
+        this._systemRowController = new SystemRowController(this._grid, this._settings);
         this._applySettings();
     }
 
@@ -189,7 +148,7 @@ export default class QuickSettingsManagerExtension extends Extension {
         box.add_child(this._expandIcon);
         this._expandBtn.set_child(box);
 
-        this._connect(this._expandBtn, 'clicked', () => {
+        this._expandBtn.connect('clicked', () => {
             const prevHeight = this._menu?.box?.get_height();
             this._expanded = !this._expanded;
             this._applySettings();
@@ -208,7 +167,7 @@ export default class QuickSettingsManagerExtension extends Extension {
         if (!content || !menu.isOpen || !Number.isFinite(startHeight) || startHeight <= 0)
             return;
 
-        // Lock the old height until QuickSettingsLayout finishes relayout on
+        // Hold the current height until QuickSettingsLayout finishes relayout on
         // the next frame; querying preferred height immediately returns stale bounds.
         this._grid?.layout_manager.layout_changed();
         this._grid?.queue_relayout();
@@ -220,7 +179,6 @@ export default class QuickSettingsManagerExtension extends Extension {
             laters.remove(this._resizeLaterId);
             this._resizeLaterId = 0;
         }
-
         this._resizeLaterId = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._resizeLaterId = 0;
             if (this._menu !== menu || !menu.isOpen || !this._grid) {
@@ -247,391 +205,12 @@ export default class QuickSettingsManagerExtension extends Extension {
         });
     }
 
-    // QuickToggleMenu binds its Y position to its source button's local Y.
-    // ShutdownItem lives inside SystemItem.child, so its local Y stays 0 when
-    // SystemItem is moved up or down in the grid. Rebind to SystemItem itself.
-    _fixSystemMenuPosition() {
-        const systemItem = this._getItems()
-            .find(item => item.constructor?.name === 'SystemItem');
-        const menu = systemItem?.menu;
-        if (!menu || this._systemMenu === menu)
-            return;
-
-        const verticalConstraint = menu.actor.get_constraints()
-            .find(c => c instanceof Clutter.BindConstraint &&
-                c.coordinate === Clutter.BindCoordinate.Y);
-        if (!verticalConstraint)
-            return;
-
-        this._systemMenu = menu;
-        this._systemMenuOriginalConstraint = verticalConstraint;
-        menu.actor.remove_constraint(verticalConstraint);
-
-        const rowConstraint = new Clutter.BindConstraint({
-            name: 'qsm-system-row-y',
-            coordinate: Clutter.BindCoordinate.Y,
-            source: systemItem,
-            offset: systemItem.height,
-        });
-        menu.actor.add_constraint(rowConstraint);
-        this._systemMenuHeightBinding = systemItem.bind_property(
-            'height', rowConstraint, 'offset', GObject.BindingFlags.SYNC_CREATE);
-    }
-
-    _initSystemRowItems() {
-        this._systemRow = this._getItems()
-            .find(item => item.constructor?.name === 'SystemItem');
-        this._systemRowContainer = this._systemRow?.child ?? null;
-        if (!this._systemRowContainer)
-            return;
-
-        this._systemRowOriginalChildren = this._systemRowContainer.get_children();
-        for (const spacer of [this._systemRow._laptopSpacer, this._systemRow._desktopSpacer]) {
-            if (spacer)
-                this._systemRowContainer.remove_child(spacer);
-        }
-
-        for (const id of SYSTEM_ROW_IDS) {
-            const item = id === 'AirplaneModeItem'
-                ? this._createAirplaneModeItem()
-                : this._systemRowContainer.get_children()
-                    .find(child => child.constructor?.name === id);
-            if (!item)
-                continue;
-
-            this._systemRowItems.set(id, item);
-            this._systemRowNativeVisibility.set(id, item.visible);
-            this._connect(item, 'notify::visible', () => {
-                if (this._applyingSystemRow)
-                    return;
-                this._systemRowNativeVisibility.set(id, item.visible);
-                this._applySystemRowSettings();
-            });
-        }
-
-        const powerToggle = this._systemRowItems.get('PowerToggle');
-        if (powerToggle) {
-            const titleBox = powerToggle._title?.get_parent();
-            this._batteryOriginalState = {
-                iconVisible: powerToggle._icon?.visible,
-                titleVisible: powerToggle._title?.visible,
-                titleBoxVisible: titleBox?.visible,
-                titleExpand: titleBox?.x_expand,
-                boxStyle: powerToggle._box?.style ?? null,
-                boxExpand: powerToggle._box?.x_expand,
-                actorStyle: powerToggle.style ?? null,
-                actorWidth: powerToggle.natural_width_set
-                    ? powerToggle.natural_width : -1,
-                minWidthSet: powerToggle.min_width_set,
-                actorExpand: powerToggle.x_expand,
-            };
-            this._connect(powerToggle, 'notify::title',
-                () => this._applySystemRowSettings());
-            if (powerToggle._proxy) {
-                this._connect(powerToggle._proxy, 'g-properties-changed',
-                    () => this._applySystemRowSettings());
-            }
-        }
-
-        if (this._rfkillManager) {
-            this._connect(this._rfkillManager, 'notify::show-airplane-mode',
-                () => this._syncAirplaneMode());
-            this._connect(this._rfkillManager, 'notify::airplane-mode',
-                () => this._syncAirplaneMode());
-            this._syncAirplaneMode();
-        }
-
-        this._applySystemRowSettings();
-    }
-
-    _createAirplaneModeItem() {
-        if (this._airplaneModeItem)
-            return this._airplaneModeItem;
-
-        const item = new St.Button({
-            style_class: 'icon-button',
-            can_focus: true,
-            checked: false,
-            accessible_name: _('Airplane Mode'),
-            child: new St.Icon({icon_name: 'airplane-mode-symbolic'}),
-        });
-        item._qsmId = 'AirplaneModeItem';
-        this._rfkillManager = Rfkill.getRfkillManager();
-        item.connect('clicked', () => {
-            if (this._rfkillManager)
-                this._rfkillManager.airplane_mode = !this._rfkillManager.airplane_mode;
-        });
-
-        this._systemRowContainer.add_child(item);
-        this._airplaneModeItem = item;
-        return item;
-    }
-
-    _syncAirplaneMode() {
-        if (!this._rfkillManager || !this._airplaneModeItem || !this._settings)
-            return;
-
-        this._systemRowNativeVisibility.set(
-            'AirplaneModeItem', this._rfkillManager.show_airplane_mode);
-
-        const active = this._rfkillManager.airplane_mode;
-        this._airplaneModeItem.checked = active;
-        this._airplaneModeItem.style = active
-            ? 'background-color: -st-accent-color; color: -st-accent-fg-color;'
-            : null;
-
-        const icon = this._airplaneModeItem.get_child();
-        if (icon)
-            icon.style = active ? 'color: -st-accent-fg-color;' : null;
-
-        this._applySystemRowSettings();
-    }
-
-    _isSystemRowItemAvailable(id, item) {
-        if (id === 'AirplaneModeItem')
-            return Boolean(this._rfkillManager?.show_airplane_mode);
-        if (id === 'PowerToggle' && item?._proxy?.IsPresent !== undefined)
-            return Boolean(item._proxy.IsPresent);
-        if (id === 'LockItem' && item?._systemActions)
-            return Boolean(item._systemActions.can_lock_screen);
-        if (id === 'ShutdownItem' && Array.isArray(item?._items))
-            return item._items.some(i => i.visible);
-        return Boolean(this._systemRowNativeVisibility.get(id));
-    }
-
-    _applySystemRowSettings() {
-        if (!this._systemRowContainer || this._systemRowItems.size === 0 ||
-            this._applyingSystemRow)
-            return;
-
-        this._applyingSystemRow = true;
-        try {
-            const savedOrder = this._settings.get_strv(KEY_SYSTEM_ITEMS_ORDER);
-            const order = [];
-            for (let id of savedOrder) {
-                if (id === 'FlexibleSpacer')
-                    id = 'FlexibleSpacer#1';
-                if ((SYSTEM_ROW_IDS.includes(id) || isSystemSpacerId(id)) &&
-                    !order.includes(id))
-                    order.push(id);
-            }
-            for (const id of SYSTEM_ROW_IDS) {
-                if (!order.includes(id))
-                    order.push(id);
-            }
-            if (order.length !== savedOrder.length ||
-                order.some((id, i) => id !== savedOrder[i]))
-                this._settings.set_strv(KEY_SYSTEM_ITEMS_ORDER, order);
-
-            const spacerIds = new Set(order.filter(isSystemSpacerId));
-            for (const id of spacerIds) {
-                if (!this._systemRowSpacers.has(id))
-                    this._systemRowSpacers.set(id, new Clutter.Actor({x_expand: true}));
-            }
-            for (const [id, spacer] of this._systemRowSpacers) {
-                if (!spacerIds.has(id)) {
-                    spacer.destroy();
-                    this._systemRowSpacers.delete(id);
-                } else if (spacer.get_parent() !== this._systemRowContainer) {
-                    this._systemRowContainer.add_child(spacer);
-                }
-            }
-
-            const hidden = new Set(this._settings.get_strv(KEY_HIDDEN_SYSTEM_ITEMS));
-            for (const id of SYSTEM_ROW_IDS) {
-                const item = this._systemRowItems.get(id);
-                if (!item)
-                    continue;
-                let show = this._isSystemRowItemAvailable(id, item) && !hidden.has(id);
-                if (id === 'PowerToggle' && show) {
-                    show = this._settings.get_boolean(KEY_BATTERY_SHOW_LOGO) ||
-                        this._batteryPercentageShouldShow();
-                }
-                item.visible = show;
-            }
-
-            const arranged = [];
-            for (const id of order) {
-                const actor = isSystemSpacerId(id)
-                    ? this._systemRowSpacers.get(id)
-                    : this._systemRowItems.get(id);
-                if (actor)
-                    arranged.push(actor);
-            }
-            const known = new Set(arranged);
-            for (const child of this._systemRowContainer.get_children()) {
-                if (!known.has(child))
-                    arranged.push(child);
-            }
-            arranged.forEach((child, index) => {
-                if (this._systemRowContainer.get_child_at_index(index) !== child)
-                    this._systemRowContainer.set_child_at_index(child, index);
-            });
-
-            this._applyBatteryIndicatorAppearance();
-        } finally {
-            this._applyingSystemRow = false;
-        }
-    }
-
-    _batteryPercentageShouldShow() {
-        if (!this._settings.get_boolean(KEY_BATTERY_SHOW_PERCENTAGE))
-            return false;
-
-        const proxy = this._systemRowItems.get('PowerToggle')?._proxy;
-        const percentage = Number(proxy?.Percentage);
-        if (!Number.isFinite(percentage))
-            return true;
-
-        const hideAbove = this._settings.get_boolean(KEY_BATTERY_HIDE_ABOVE_ENABLED) &&
-            percentage >= this._settings.get_int(KEY_BATTERY_HIDE_ABOVE_THRESHOLD);
-
-        const state = proxy?.State;
-        const pluggedIn = state === UPower.DeviceState.CHARGING ||
-            state === UPower.DeviceState.FULLY_CHARGED ||
-            state === UPower.DeviceState.PENDING_CHARGE;
-        const hidePlugged = this._settings.get_boolean(KEY_BATTERY_HIDE_PLUGGED_ENABLED) &&
-            pluggedIn &&
-            percentage >= this._settings.get_int(KEY_BATTERY_HIDE_PLUGGED_THRESHOLD);
-
-        return !hideAbove && !hidePlugged;
-    }
-
-    _applyBatteryIndicatorAppearance() {
-        const powerToggle = this._systemRowItems.get('PowerToggle');
-        if (!powerToggle || !this._settings)
-            return;
-
-        const showPercentage = this._batteryPercentageShouldShow();
-        const showLogo = this._settings.get_boolean(KEY_BATTERY_SHOW_LOGO);
-
-        if (powerToggle._title) {
-            powerToggle._title.visible = showPercentage;
-            const titleBox = powerToggle._title.get_parent();
-            if (titleBox) {
-                titleBox.visible = showPercentage;
-                titleBox.x_expand = false;
-            }
-        }
-        if (powerToggle._icon)
-            powerToggle._icon.visible = showLogo;
-
-        if (powerToggle._box) {
-            powerToggle._box.x_expand = false;
-            powerToggle.x_expand = false;
-            powerToggle.set_width(-1);
-            powerToggle.style = null;
-
-            if (showLogo && !showPercentage)
-                powerToggle._box.style = 'padding: 10.5px; spacing: 0;';
-            else if (!showLogo && showPercentage)
-                powerToggle._box.style = 'padding: 0 12px; spacing: 0;';
-            else
-                powerToggle._box.style = null;
-
-            powerToggle._box.queue_relayout();
-        }
-
-        powerToggle.queue_relayout();
-        this._systemRowContainer?.queue_relayout();
-        this._grid?.queue_relayout();
-    }
-
-    _createUserWidget() {
-        if (this._userWidget || !this._grid)
-            return;
-
-        try {
-            const user = AccountsService.UserManager.get_default()
-                .get_user(GLib.get_user_name());
-            if (!user) {
-                if (!this._userWidgetRetryId) {
-                    this._userWidgetRetryId = GLib.timeout_add_seconds(
-                        GLib.PRIORITY_DEFAULT, 1, () => {
-                            this._userWidgetRetryId = 0;
-                            this._createUserWidget();
-                            return GLib.SOURCE_REMOVE;
-                        });
-                }
-                return;
-            }
-
-            this._userWidget = new UserWidget.UserWidget(user);
-            this._userWidget._qsmId = 'UserWidget';
-
-            const prevApplying = this._applying;
-            this._applying = true;
-            try {
-                this._grid.insert_child_at_index(this._userWidget, 0);
-                this._grid.layout_manager.child_set_property(
-                    this._grid, this._userWidget, 'column-span', 999);
-            } finally {
-                this._applying = prevApplying;
-            }
-
-            this._connect(user, 'changed', () => this._applyUserWidgetStyle());
-            this._connect(user, 'notify::is-loaded', () => this._applyUserWidgetStyle());
-            this._applyUserWidgetStyle();
-
-            if (!this._applying && this._expandBtn)
-                this._applySettings();
-        } catch (e) {
-            console.error('Quick Settings Manager: failed to create user widget', e);
-            this._userWidget = null;
-        }
-    }
-
-    _applyUserWidgetStyle() {
-        const widget = this._userWidget;
-        if (!widget)
-            return;
-
-        try {
-            const avatarSize = this._settings.get_int(KEY_AVATAR_SIZE);
-            const avatar = widget._avatar ?? widget.get_children()
-                .find(c => c.constructor?.name === 'Avatar');
-
-            if (avatar && avatar._qsmAvatarSize !== avatarSize) {
-                // Skip GNOME's .user-icon class, which pins the avatar to 64px.
-                const replacement = new UserWidget.Avatar(widget._user, {
-                    iconSize: avatarSize,
-                    styleClass: 'qsm-user-avatar',
-                });
-                replacement._qsmAvatarSize = avatarSize;
-
-                const index = Math.max(0, widget.get_children().indexOf(avatar));
-                avatar.destroy();
-                widget.insert_child_at_index(replacement, index);
-                replacement.update();
-                widget._avatar = replacement;
-                widget.queue_relayout();
-                this._grid?.queue_relayout();
-            }
-
-            const textStyle = `font-size: ${this._settings.get_int(KEY_TEXT_SIZE)}px;`;
-            const labels = [];
-            this._collectUserWidgetLabels(widget, labels);
-            for (const label of labels) {
-                if (label.style !== textStyle)
-                    label.style = textStyle;
-            }
-        } catch (e) {
-            console.error('Quick Settings Manager: failed to style user widget', e);
-        }
-    }
-
-    _collectUserWidgetLabels(actor, out) {
-        if (actor instanceof St.Label && actor.has_style_class_name('user-widget-label'))
-            out.push(actor);
-        for (const child of actor.get_children())
-            this._collectUserWidgetLabels(child, out);
-    }
-
     _getItems() {
         if (!this._grid)
             return [];
+        const userWidget = this._userWidgetController?.widget;
         return this._grid.get_children().filter(
-            child => child instanceof QuickSettingsItem || child === this._userWidget);
+            child => child instanceof QuickSettingsItem || (userWidget && child === userWidget));
     }
 
     _kindOfItem(item) {
@@ -701,15 +280,11 @@ export default class QuickSettingsManagerExtension extends Extension {
         const published = new Set();
 
         const record = (item, id) => {
-            try {
-                let title = typeof item.title === 'string' ? item.title : '';
-                if (!title && item.constructor?.name === 'UserWidget')
-                    title = _('User Avatar');
-                available[id] = title;
-                published.add(item);
-            } catch {
-                // Actor was finalized mid-iteration.
-            }
+            let title = typeof item.title === 'string' ? item.title : '';
+            if (!title && item.constructor?.name === 'UserWidget')
+                title = _('User Avatar');
+            available[id] = title;
+            published.add(item);
         };
 
         for (const [item] of stockIdOf?.idOf ?? []) {
@@ -765,7 +340,7 @@ export default class QuickSettingsManagerExtension extends Extension {
     }
 
     _restoreNativeVisibility(item) {
-        if (item === this._userWidget) {
+        if (item === this._userWidgetController?.widget) {
             item.visible = true;
             return;
         }
@@ -811,22 +386,27 @@ export default class QuickSettingsManagerExtension extends Extension {
             if (this._visibilityWatched.has(item))
                 continue;
             this._visibilityWatched.add(item);
-            this._connect(item, 'notify::visible', () => {
-                if (this._applying || !this._settings || !item.visible)
-                    return;
+            item.connectObject(
+                'notify::visible', () => {
+                    if (this._applying || !this._settings || !item.visible)
+                        return;
 
-                const id = item._qsmId || this._itemIds?.get(item);
-                if (!id)
-                    return;
+                    const id = item._qsmId || this._itemIds?.get(item);
+                    if (!id)
+                        return;
 
-                const kind = this._kindOfItem(item);
-                const hidden = new Set(this._settings.get_strv(KEY_HIDDEN));
-                const disabled = new Set(this._settings.get_strv(KEY_DISABLED));
-                if (!this._shouldShowItem(id, kind, hidden, disabled)) {
-                    this._hiddenByUs.add(item);
-                    item.visible = false;
-                }
-            });
+                    const kind = this._kindOfItem(item);
+                    const hidden = new Set(this._settings.get_strv(KEY_HIDDEN));
+                    const disabled = new Set(this._settings.get_strv(KEY_DISABLED));
+                    if (!this._shouldShowItem(id, kind, hidden, disabled)) {
+                        this._hiddenByUs.add(item);
+                        item.visible = false;
+                    }
+                },
+                'destroy', () => {
+                    this._hiddenByUs?.delete(item);
+                },
+                this);
         }
     }
 
@@ -921,10 +501,6 @@ export default class QuickSettingsManagerExtension extends Extension {
             GLib.Source.remove(this._initTimeoutId);
             this._initTimeoutId = 0;
         }
-        if (this._userWidgetRetryId) {
-            GLib.Source.remove(this._userWidgetRetryId);
-            this._userWidgetRetryId = 0;
-        }
         if (this._resizeLaterId) {
             global.compositor.get_laters().remove(this._resizeLaterId);
             this._resizeLaterId = 0;
@@ -934,65 +510,16 @@ export default class QuickSettingsManagerExtension extends Extension {
             this._menu.box.set_height(-1);
         }
 
-        for (const {obj, id} of this._signals) {
-            try {
-                obj?.disconnect(id);
-            } catch {
-                // Object already disposed.
-            }
-        }
-        this._signals = [];
-
-        if (this._systemRowContainer) {
-            const powerToggle = this._systemRowItems.get('PowerToggle');
-            if (powerToggle && this._batteryOriginalState) {
-                const orig = this._batteryOriginalState;
-                if (powerToggle._icon && orig.iconVisible !== undefined)
-                    powerToggle._icon.visible = orig.iconVisible;
-                if (powerToggle._title && orig.titleVisible !== undefined)
-                    powerToggle._title.visible = orig.titleVisible;
-                const titleBox = powerToggle._title?.get_parent();
-                if (titleBox) {
-                    if (orig.titleBoxVisible !== undefined)
-                        titleBox.visible = orig.titleBoxVisible;
-                    if (orig.titleExpand !== undefined)
-                        titleBox.x_expand = orig.titleExpand;
-                }
-                if (powerToggle._box) {
-                    powerToggle._box.style = orig.boxStyle;
-                    powerToggle._box.x_expand = orig.boxExpand;
-                }
-                powerToggle.style = orig.actorStyle;
-                powerToggle.set_width(orig.actorWidth);
-                if (!orig.minWidthSet)
-                    powerToggle.min_width_set = false;
-                powerToggle.x_expand = orig.actorExpand;
-            }
-
-            for (const [id, item] of this._systemRowItems) {
-                if (id !== 'AirplaneModeItem')
-                    item.visible = this._isSystemRowItemAvailable(id, item);
-            }
-            for (const spacer of this._systemRowSpacers.values())
-                spacer.destroy();
-            this._airplaneModeItem?.destroy();
-
-            for (const [index, child] of (this._systemRowOriginalChildren ?? []).entries()) {
-                if (child.get_parent() !== this._systemRowContainer)
-                    this._systemRowContainer.add_child(child);
-                this._systemRowContainer.set_child_at_index(child, index);
-            }
+        this._settings?.disconnectObject(this);
+        this._menu?.disconnectObject(this);
+        if (this._grid) {
+            this._grid.disconnectObject(this);
+            for (const child of this._grid.get_children())
+                child.disconnectObject(this);
         }
 
-        this._rfkillManager = null;
-        this._systemRow = null;
-        this._systemRowContainer = null;
-        this._systemRowOriginalChildren = null;
-        this._systemRowItems.clear();
-        this._systemRowSpacers.clear();
-        this._systemRowNativeVisibility.clear();
-        this._airplaneModeItem = null;
-        this._batteryOriginalState = null;
+        this._systemRowController?.destroy();
+        this._systemRowController = null;
 
         this._expandBtn?.destroy();
         this._expandBtn = null;
@@ -1000,50 +527,31 @@ export default class QuickSettingsManagerExtension extends Extension {
         this._expandIcon = null;
 
         if (this._grid && this._originalOrder) {
+            const liveChildren = new Set(this._grid.get_children());
             let last = null;
             for (const item of this._originalOrder) {
-                try {
-                    if (item.get_parent() !== this._grid)
-                        continue;
-                    if (!last) {
-                        const first = this._grid.get_first_child();
-                        if (first && first !== item)
-                            this._grid.set_child_below_sibling(item, first);
-                    } else if (last.get_next_sibling() !== item) {
-                        this._grid.set_child_above_sibling(item, last);
-                    }
-                    last = item;
-                } catch {
-                    // Actor was finalized since enable().
+                if (!liveChildren.has(item))
+                    continue;
+                if (!last) {
+                    const first = this._grid.get_first_child();
+                    if (first && first !== item)
+                        this._grid.set_child_below_sibling(item, first);
+                } else if (last.get_next_sibling() !== item) {
+                    this._grid.set_child_above_sibling(item, last);
                 }
+                last = item;
             }
         }
 
-        for (const item of this._hiddenByUs) {
-            try {
-                this._restoreNativeVisibility(item);
-            } catch {
-                // Actor was finalized.
-            }
-        }
+        for (const item of this._hiddenByUs)
+            this._restoreNativeVisibility(item);
         this._hiddenByUs.clear();
-        this._visibilityWatched.clear();
+
+        this._userWidgetController?.destroy();
+        this._userWidgetController = null;
+
+        this._visibilityWatched = null;
         this._itemIds = null;
-
-        if (this._systemMenuHeightBinding) {
-            this._systemMenuHeightBinding.unbind();
-            this._systemMenuHeightBinding = null;
-        }
-        if (this._systemMenu?.actor && this._systemMenuOriginalConstraint) {
-            this._systemMenu.actor.remove_constraint_by_name('qsm-system-row-y');
-            this._systemMenu.actor.add_constraint(this._systemMenuOriginalConstraint);
-        }
-        this._systemMenu = null;
-        this._systemMenuOriginalConstraint = null;
-
-        this._userWidget?.destroy();
-        this._userWidget = null;
-
         this._expanded = false;
         this._originalOrder = null;
         this._stockIdOf = null;

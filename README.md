@@ -31,7 +31,12 @@ glib-compile-schemas schemas/
 Create an extension bundle with:
 
 ```sh
-gnome-extensions pack --extra-source=README.md --extra-source=LICENSE .
+gnome-extensions pack \
+  --extra-source=constants.js \
+  --extra-source=shell \
+  --extra-source=prefs \
+  --extra-source=LICENSE \
+  .
 ```
 
 The project is licensed under the MIT License; see `LICENSE`.
