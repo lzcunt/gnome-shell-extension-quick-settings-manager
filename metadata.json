@@ -4,7 +4,8 @@
   "uuid": "quick-settings-manager@rawr.fun",
   "url": "https://github.com/lzcunt/gnome-shell-extension-quick-settings-manager",
   "shell-version": [
-    "50"
+    "50",
+    "51"
   ],
   "settings-schema": "org.gnome.shell.extensions.quick-settings-manager"
 }

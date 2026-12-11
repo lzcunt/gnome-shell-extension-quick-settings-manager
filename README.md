@@ -13,13 +13,12 @@ Reorder and manage GNOME Shell Quick Settings tiles and system-row controls.
 - Add a system-row Airplane Mode button and configure battery icon/percentage
   visibility.
 
-The Airplane Mode system-row button starts hidden. Reset restores the default
-element order and system-row settings while preserving the User Widget toggle.
+The Airplane Mode system-row button starts hidden. Each preferences page has
+its own Reset option; resetting elements preserves the User Widget settings.
 
 ## Compatibility
 
-GNOME Shell 50. The GNOME Shell 51 source APIs were reviewed, but 51 is not
-listed as supported until it is available for runtime testing.
+GNOME Shell 50 and 51.
 
 ## Development and packaging
 
