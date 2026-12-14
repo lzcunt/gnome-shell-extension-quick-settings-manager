@@ -69,5 +69,17 @@
       <range min="0" max="100"/>
       <default>80</default>
     </key>
+    <key name="indicator-order" type="as">
+      <description>Order of quick settings panel indicators</description>
+      <default>[]</default>
+    </key>
+    <key name="disabled-indicators" type="as">
+      <description>Quick settings panel indicators that are never shown (disabled)</description>
+      <default>[]</default>
+    </key>
+    <key name="available-indicators" type="a{ss}">
+      <description>Indicators currently present in the quick settings panel button (id to title)</description>
+      <default>{}</default>
+    </key>
   </schema>
 </schemalist>

@@ -16,6 +16,9 @@ export const KEY_BATTERY_HIDE_ABOVE_ENABLED = 'battery-hide-above-enabled';
 export const KEY_BATTERY_HIDE_ABOVE_THRESHOLD = 'battery-hide-above-threshold';
 export const KEY_BATTERY_HIDE_PLUGGED_ENABLED = 'battery-hide-plugged-enabled';
 export const KEY_BATTERY_HIDE_PLUGGED_THRESHOLD = 'battery-hide-plugged-threshold';
+export const KEY_INDICATOR_ORDER = 'indicator-order';
+export const KEY_DISABLED_INDICATORS = 'disabled-indicators';
+export const KEY_AVAILABLE_INDICATORS = 'available-indicators';
 
 export const SYSTEM_ROW_IDS = [
     'PowerToggle',

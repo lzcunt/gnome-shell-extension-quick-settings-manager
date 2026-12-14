@@ -18,6 +18,7 @@ import {
     KIND_SLIDER,
     KIND_TILE,
 } from './constants.js';
+import {IndicatorsController} from './shell/indicators.js';
 import {SystemRowController} from './shell/systemRow.js';
 import {UserWidgetController} from './shell/userWidget.js';
 
@@ -33,6 +34,7 @@ export default class QuickSettingsManagerExtension extends Extension {
         this._expandIcon = null;
         this._userWidgetController = null;
         this._systemRowController = null;
+        this._indicatorsController = null;
         this._initTimeoutId = 0;
         this._initRetries = 0;
         this._resizeLaterId = 0;
@@ -102,6 +104,8 @@ export default class QuickSettingsManagerExtension extends Extension {
             this._settings.connectObject(`changed::${key}`, () => this._applySettings(), this);
 
         this._systemRowController = new SystemRowController(this._grid, this._settings);
+        this._indicatorsController = new IndicatorsController(
+            Main.panel.statusArea.quickSettings, this._settings);
         this._applySettings();
     }
 
@@ -520,6 +524,9 @@ export default class QuickSettingsManagerExtension extends Extension {
 
         this._systemRowController?.destroy();
         this._systemRowController = null;
+
+        this._indicatorsController?.destroy();
+        this._indicatorsController = null;
 
         this._expandBtn?.disconnectObject(this);
         this._expandLabel?.destroy();

@@ -4,6 +4,7 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {ElementsPage} from './prefs/elementsPage.js';
+import {IndicatorsPage} from './prefs/indicatorsPage.js';
 import {DROP_CSS} from './prefs/rowControls.js';
 import {SystemPage} from './prefs/systemPage.js';
 
@@ -33,5 +34,6 @@ export default class QuickSettingsManagerPreferences extends ExtensionPreference
 
         window.add(new ElementsPage(settings));
         window.add(new SystemPage(settings));
+        window.add(new IndicatorsPage(settings));
     }
 }
