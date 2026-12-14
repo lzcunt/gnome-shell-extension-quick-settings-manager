@@ -19,6 +19,7 @@ export const KEY_BATTERY_HIDE_PLUGGED_THRESHOLD = 'battery-hide-plugged-threshol
 export const KEY_INDICATOR_ORDER = 'indicator-order';
 export const KEY_DISABLED_INDICATORS = 'disabled-indicators';
 export const KEY_AVAILABLE_INDICATORS = 'available-indicators';
+export const KEY_SPLIT_NETWORK_INDICATOR = 'split-network-indicator';
 
 export const SYSTEM_ROW_IDS = [
     'PowerToggle',

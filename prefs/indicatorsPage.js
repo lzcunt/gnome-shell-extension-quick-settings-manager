@@ -9,10 +9,12 @@ import {
     KEY_AVAILABLE_INDICATORS,
     KEY_DISABLED_INDICATORS,
     KEY_INDICATOR_ORDER,
+    KEY_SPLIT_NETWORK_INDICATOR,
 } from '../constants.js';
 import {
     ReorderController,
     createActionButtonRow,
+    createSwitchRow,
     formatElementName,
     reorderArray,
     setStringSetMember,
@@ -40,12 +42,27 @@ class IndicatorsPage extends Adw.PreferencesPage {
         });
         this.add(this._indicatorsGroup);
 
+        this._buildOptionsGroup();
+
         for (const key of [KEY_AVAILABLE_INDICATORS, KEY_INDICATOR_ORDER]) {
             this._signalIds.push(
                 this._settings.connect(`changed::${key}`, () => this._scheduleRefresh()));
         }
 
         this._renderIndicators();
+    }
+
+    _buildOptionsGroup() {
+        const group = new Adw.PreferencesGroup({
+            title: _('Options'),
+        });
+        this.add(group);
+
+        group.add(createSwitchRow(
+            this._settings,
+            _('Split Network Indicator'),
+            _('Separate the primary network icon and VPN icon so they can be reordered or disabled independently'),
+            KEY_SPLIT_NETWORK_INDICATOR));
     }
 
     _getIndicatorIds() {
@@ -157,6 +174,7 @@ class IndicatorsPage extends Adw.PreferencesPage {
             this._settings.reset(KEY_INDICATOR_ORDER);
 
         this._settings.reset(KEY_DISABLED_INDICATORS);
+        this._settings.reset(KEY_SPLIT_NETWORK_INDICATOR);
         this._scheduleRefresh();
     }
 

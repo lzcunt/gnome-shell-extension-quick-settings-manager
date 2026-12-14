@@ -81,5 +81,9 @@
       <description>Indicators currently present in the quick settings panel button (id to title)</description>
       <default>{}</default>
     </key>
+    <key name="split-network-indicator" type="b">
+      <description>Split the network indicator into separate primary network and VPN indicators</description>
+      <default>false</default>
+    </key>
   </schema>
 </schemalist>

@@ -6,6 +6,7 @@ import {
     KEY_AVAILABLE_INDICATORS,
     KEY_DISABLED_INDICATORS,
     KEY_INDICATOR_ORDER,
+    KEY_SPLIT_NETWORK_INDICATOR,
 } from '../constants.js';
 
 const BUILTIN_TITLES = {
@@ -20,6 +21,8 @@ const BUILTIN_TITLES = {
     DarkModeIndicator: () => _('Dark Style'),
     PowerProfilesIndicator: () => _('Power Mode'),
     NetworkIndicator: () => _('Network'),
+    NetworkPrimaryIndicator: () => _('Network'),
+    NetworkVpnIndicator: () => _('VPN'),
     BluetoothIndicator: () => _('Bluetooth'),
     RfkillIndicator: () => _('Airplane Mode'),
     AutoRotateIndicator: () => _('Auto-Rotate'),
@@ -46,6 +49,8 @@ export class IndicatorsController {
         this._itemIds = new WeakMap();
         this._visibilityWatched = new WeakSet();
         this._hiddenByUs = new Set();
+        this._splitNetwork = null;
+        this._splitIds = new Map();
         this._applying = false;
 
         this._init();
@@ -63,10 +68,70 @@ export class IndicatorsController {
             'child-removed', () => this.apply(),
             this);
 
-        for (const key of [KEY_INDICATOR_ORDER, KEY_DISABLED_INDICATORS])
+        for (const key of [
+            KEY_INDICATOR_ORDER,
+            KEY_DISABLED_INDICATORS,
+            KEY_SPLIT_NETWORK_INDICATOR,
+        ])
             this._settings.connectObject(`changed::${key}`, () => this.apply(), this);
 
         this.apply();
+    }
+
+    _syncNetworkSplit() {
+        const shouldSplit = this._settings.get_boolean(KEY_SPLIT_NETWORK_INDICATOR);
+        if (!shouldSplit) {
+            this._unsplitNetwork();
+            return;
+        }
+
+        const network = this._quickSettings?._network;
+        const primary = network?._primaryIndicator;
+        const vpn = network?._vpnIndicator;
+        if (!network || !primary || !vpn || network.get_parent() !== this._indicators) {
+            this._unsplitNetwork();
+            return;
+        }
+
+        if (this._splitNetwork?.network === network) {
+            network.visible = false;
+            return;
+        }
+
+        this._unsplitNetwork();
+        this._splitNetwork = {network, primary, vpn};
+        this._splitIds.set(primary, 'NetworkPrimaryIndicator');
+        this._splitIds.set(vpn, 'NetworkVpnIndicator');
+
+        for (const icon of [primary, vpn]) {
+            if (icon.get_parent() === network)
+                network.remove_child(icon);
+            if (icon.get_parent() !== this._indicators)
+                this._indicators.add_child(icon);
+        }
+        network.visible = false;
+    }
+
+    _unsplitNetwork() {
+        if (!this._splitNetwork)
+            return;
+
+        const {network, primary, vpn} = this._splitNetwork;
+        this._splitNetwork = null;
+        this._splitIds.delete(primary);
+        this._splitIds.delete(vpn);
+
+        for (const icon of [primary, vpn]) {
+            this._hiddenByUs.delete(icon);
+            if (icon.get_parent() === this._indicators)
+                this._indicators.remove_child(icon);
+            if (icon.get_parent() !== network)
+                network.add_child(icon);
+        }
+
+        primary.visible = true;
+        vpn.visible = Boolean(network._vpnToggle?.checked);
+        network.visible = network._client ? Boolean(network._client.nm_running) : true;
     }
 
     _builtinPropMap() {
@@ -89,7 +154,7 @@ export class IndicatorsController {
         const idOf = new Map();
 
         for (const item of items) {
-            const cached = item._qsmId || this._itemIds?.get(item);
+            const cached = this._splitIds.get(item) || item._qsmId || this._itemIds?.get(item);
             if (cached && !used.has(cached)) {
                 used.add(cached);
                 idOf.set(item, cached);
@@ -149,6 +214,16 @@ export class IndicatorsController {
         const published = new Set();
 
         for (const item of this._stockActors) {
+            if (item === this._splitNetwork?.network) {
+                for (const splitItem of [this._splitNetwork.primary, this._splitNetwork.vpn]) {
+                    const id = idOf.get(splitItem);
+                    if (id !== undefined) {
+                        available[id] = this._titleFor(splitItem, id);
+                        published.add(splitItem);
+                    }
+                }
+                continue;
+            }
             const id = idOf.get(item);
             if (id !== undefined) {
                 available[id] = this._titleFor(item, id);
@@ -194,6 +269,14 @@ export class IndicatorsController {
     }
 
     _restoreNativeVisibility(item) {
+        if (item === this._splitNetwork?.primary) {
+            item.visible = true;
+            return;
+        }
+        if (item === this._splitNetwork?.vpn) {
+            item.visible = Boolean(this._splitNetwork.network._vpnToggle?.checked);
+            return;
+        }
         if (typeof item._syncIndicatorsVisible === 'function')
             item._syncIndicatorsVisible();
         else if (typeof item._sync === 'function')
@@ -226,7 +309,7 @@ export class IndicatorsController {
                     if (this._applying || !this._settings || !item.visible)
                         return;
 
-                    const id = item._qsmId || this._itemIds?.get(item);
+                    const id = this._splitIds.get(item) || item._qsmId || this._itemIds?.get(item);
                     if (!id)
                         return;
 
@@ -249,7 +332,10 @@ export class IndicatorsController {
 
         this._applying = true;
         try {
-            const items = this._indicators.get_children();
+            this._syncNetworkSplit();
+
+            const splitContainer = this._splitNetwork?.network;
+            const items = this._indicators.get_children().filter(c => c !== splitContainer);
             const idOf = this._computeIds(items);
             this._watchVisibility(idOf);
             this._publishAvailable(idOf);
@@ -259,7 +345,17 @@ export class IndicatorsController {
             let orderChanged = false;
             for (const [, id] of idOf) {
                 if (!orderedIds.has(id)) {
-                    order.push(id);
+                    const netIdx = order.indexOf('NetworkIndicator');
+                    if ((id === 'NetworkPrimaryIndicator' || id === 'NetworkVpnIndicator') &&
+                        netIdx >= 0) {
+                        const insertAt = id === 'NetworkVpnIndicator' &&
+                            orderedIds.has('NetworkPrimaryIndicator')
+                            ? order.indexOf('NetworkPrimaryIndicator') + 1
+                            : netIdx + 1;
+                        order.splice(insertAt, 0, id);
+                    } else {
+                        order.push(id);
+                    }
                     orderedIds.add(id);
                     orderChanged = true;
                 }
@@ -277,6 +373,7 @@ export class IndicatorsController {
 
     destroy() {
         this._settings?.disconnectObject(this);
+        this._unsplitNetwork();
         if (this._indicators) {
             this._indicators.disconnectObject(this);
             for (const child of this._indicators.get_children())
