@@ -37,11 +37,11 @@
     </key>
     <key name="system-items-order" type="as">
       <description>Order of actions and spacers in the quick settings system row</description>
-      <default>['PowerToggle', 'FlexibleSpacer#1', 'ScreenshotItem', 'SettingsItem', 'AirplaneModeItem', 'LockItem', 'ShutdownItem']</default>
+      <default>['PowerToggle', 'FlexibleSpacer#1', 'ScreenshotItem', 'SettingsItem', 'AirplaneModeItem', 'DoNotDisturbItem', 'LockItem', 'ShutdownItem']</default>
     </key>
     <key name="hidden-system-items" type="as">
       <description>System row actions hidden from quick settings</description>
-      <default>['AirplaneModeItem']</default>
+      <default>['AirplaneModeItem', 'DoNotDisturbItem']</default>
     </key>
     <key name="battery-show-percentage" type="b">
       <description>Show the percentage in the system row battery indicator</description>

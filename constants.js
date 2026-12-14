@@ -26,6 +26,7 @@ export const SYSTEM_ROW_IDS = [
     'ScreenshotItem',
     'SettingsItem',
     'AirplaneModeItem',
+    'DoNotDisturbItem',
     'LockItem',
     'ShutdownItem',
 ];

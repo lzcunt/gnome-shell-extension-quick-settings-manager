@@ -38,6 +38,8 @@ function systemItemTitle(id) {
         return _('Settings');
     case 'AirplaneModeItem':
         return _('Airplane Mode');
+    case 'DoNotDisturbItem':
+        return _('Do Not Disturb');
     case 'LockItem':
         return _('Lock Screen');
     case 'ShutdownItem':

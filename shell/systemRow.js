@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 import UPower from 'gi://UPowerGlib';
@@ -31,6 +32,8 @@ export class SystemRowController {
         this._nativeVisibility = new Map();
         this._airplaneModeItem = null;
         this._rfkillManager = null;
+        this._doNotDisturbItem = null;
+        this._notificationSettings = null;
         this._batteryOriginalState = null;
         this._systemMenu = null;
         this._originalMenuConstraint = null;
@@ -56,9 +59,13 @@ export class SystemRowController {
         }
 
         for (const id of SYSTEM_ROW_IDS) {
-            const item = id === 'AirplaneModeItem'
-                ? this._createAirplaneModeItem()
-                : this._container.get_children()
+            let item;
+            if (id === 'AirplaneModeItem')
+                item = this._createAirplaneModeItem();
+            else if (id === 'DoNotDisturbItem')
+                item = this._createDoNotDisturbItem();
+            else
+                item = this._container.get_children()
                     .find(child => child.constructor?.name === id);
             if (!item)
                 continue;
@@ -100,6 +107,13 @@ export class SystemRowController {
                 'notify::airplane-mode', () => this._syncAirplaneMode(),
                 this);
             this._syncAirplaneMode();
+        }
+
+        if (this._notificationSettings) {
+            this._notificationSettings.connectObject(
+                'changed::show-banners', () => this._syncDoNotDisturb(),
+                this);
+            this._syncDoNotDisturb();
         }
 
         for (const key of [
@@ -169,29 +183,71 @@ export class SystemRowController {
         return item;
     }
 
+    _setToggleButtonActive(button, active) {
+        button.checked = active;
+        button.style = active
+            ? 'background-color: -st-accent-color; color: -st-accent-fg-color;'
+            : null;
+
+        const icon = button.get_child();
+        if (icon)
+            icon.style = active ? 'color: -st-accent-fg-color;' : null;
+    }
+
     _syncAirplaneMode() {
         if (!this._rfkillManager || !this._airplaneModeItem || !this._settings)
             return;
 
         this._nativeVisibility.set(
             'AirplaneModeItem', this._rfkillManager.show_airplane_mode);
+        this._setToggleButtonActive(
+            this._airplaneModeItem, this._rfkillManager.airplane_mode);
+        this.apply();
+    }
 
-        const active = this._rfkillManager.airplane_mode;
-        this._airplaneModeItem.checked = active;
-        this._airplaneModeItem.style = active
-            ? 'background-color: -st-accent-color; color: -st-accent-fg-color;'
-            : null;
+    _createDoNotDisturbItem() {
+        if (this._doNotDisturbItem)
+            return this._doNotDisturbItem;
 
-        const icon = this._airplaneModeItem.get_child();
-        if (icon)
-            icon.style = active ? 'color: -st-accent-fg-color;' : null;
+        const item = new St.Button({
+            style_class: 'icon-button',
+            can_focus: true,
+            checked: false,
+            accessible_name: _('Do Not Disturb'),
+            child: new St.Icon({icon_name: 'notifications-disabled-symbolic'}),
+        });
+        item._qsmId = 'DoNotDisturbItem';
+        this._notificationSettings = new Gio.Settings({
+            schema_id: 'org.gnome.desktop.notifications',
+        });
+        item.connectObject('clicked', () => {
+            if (this._notificationSettings) {
+                const show = this._notificationSettings.get_boolean('show-banners');
+                this._notificationSettings.set_boolean('show-banners', !show);
+            }
+        }, this);
 
+        this._container.add_child(item);
+        this._doNotDisturbItem = item;
+        return item;
+    }
+
+    _syncDoNotDisturb() {
+        if (!this._notificationSettings || !this._doNotDisturbItem || !this._settings)
+            return;
+
+        this._nativeVisibility.set('DoNotDisturbItem', true);
+        this._setToggleButtonActive(
+            this._doNotDisturbItem,
+            !this._notificationSettings.get_boolean('show-banners'));
         this.apply();
     }
 
     _isItemAvailable(id, item) {
         if (id === 'AirplaneModeItem')
             return Boolean(this._rfkillManager?.show_airplane_mode);
+        if (id === 'DoNotDisturbItem')
+            return Boolean(this._notificationSettings);
         if (id === 'PowerToggle' && item?._proxy?.IsPresent !== undefined)
             return Boolean(item._proxy.IsPresent);
         if (id === 'LockItem' && item?._systemActions)
@@ -342,6 +398,8 @@ export class SystemRowController {
         this._settings?.disconnectObject(this);
         this._rfkillManager?.disconnectObject(this);
         this._airplaneModeItem?.disconnectObject(this);
+        this._notificationSettings?.disconnectObject(this);
+        this._doNotDisturbItem?.disconnectObject(this);
 
         const powerToggle = this._items.get('PowerToggle');
         powerToggle?._proxy?.disconnectObject(this);
@@ -374,13 +432,16 @@ export class SystemRowController {
             }
 
             for (const [id, item] of this._items) {
-                if (id !== 'AirplaneModeItem')
+                if (id !== 'AirplaneModeItem' && id !== 'DoNotDisturbItem')
                     item.visible = this._isItemAvailable(id, item);
             }
 
             for (const spacer of this._spacers.values())
                 spacer.destroy();
+            this._airplaneModeItem?.get_child()?.destroy();
             this._airplaneModeItem?.destroy();
+            this._doNotDisturbItem?.get_child()?.destroy();
+            this._doNotDisturbItem?.destroy();
 
             for (const [index, child] of (this._originalChildren ?? []).entries()) {
                 if (child.get_parent() !== this._container)
@@ -401,6 +462,7 @@ export class SystemRowController {
         this._systemMenu = null;
         this._originalMenuConstraint = null;
         this._rfkillManager = null;
+        this._notificationSettings = null;
         this._systemRow = null;
         this._container = null;
         this._originalChildren = null;
@@ -408,6 +470,7 @@ export class SystemRowController {
         this._spacers.clear();
         this._nativeVisibility.clear();
         this._airplaneModeItem = null;
+        this._doNotDisturbItem = null;
         this._batteryOriginalState = null;
         this._settings = null;
         this._grid = null;
