@@ -51,7 +51,7 @@ export const SystemPage = GObject.registerClass(
 class SystemPage extends Adw.PreferencesPage {
     _init(settings) {
         super._init({
-            title: _('System Row Items'),
+            title: _('System Row'),
             icon_name: 'emblem-system-symbolic',
         });
 

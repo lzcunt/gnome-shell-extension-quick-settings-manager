@@ -38,7 +38,7 @@ export const ElementsPage = GObject.registerClass(
 class ElementsPage extends Adw.PreferencesPage {
     _init(settings) {
         super._init({
-            title: _('Quick Settings Elements'),
+            title: _('Quick Settings'),
             icon_name: 'view-grid-symbolic',
         });
 
